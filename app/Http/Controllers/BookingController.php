@@ -3,108 +3,104 @@
 namespace App\Http\Controllers;
 
 use App\Models\Booking;
+use App\Models\Room;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
+use Carbon\Carbon;
 
 class BookingController extends Controller
 {
-    public function index(Request $request)
+    // 1. Menampilkan Form Booking
+    public function create(Room $room)
     {
-        $query = Booking::query();
-
-        if ($s = $request->input('search')) {
-            $query->where('customer_name', 'like', "%$s%")
-                  ->orWhere('room_type', 'like', "%$s%");
-        }
-
-        $sortField = $request->input('sortBy', 'created_at');
-        $sortDirection = $request->input('orderBy', 'desc');
-        $query->orderBy($sortField, $sortDirection);
-
-        $limit = $request->input('limit', 10);
-        return response()->json($query->paginate($limit));
+        return view('bookings.create', compact('room'));
     }
 
-    public function store(Request $request)
+    // 2. [PERBAIKAN] History User (Sesuai route 'my.bookings')
+    public function myBookings()
+    {
+        $bookings = Booking::with(['room'])
+                    ->where('user_id', Auth::id())
+                    ->latest()
+                    ->get();
+
+        return view('user.bookings', compact('bookings'));
+    }
+
+    // 3. [PERBAIKAN] History Admin (Sesuai route 'admin.bookings.index')
+    public function allBookings()
+    {
+        if (Auth::user()->role !== 'admin') {
+            abort(403);
+        }
+
+        $bookings = Booking::with(['room', 'user'])->latest()->get();
+        return view('admin.bookings.index', compact('bookings'));
+    }
+
+    // 4. Proses Simpan Booking
+    public function store(Request $request, Room $room)
     {
         $validated = $request->validate([
-            'customer_name' => 'required|string|max:150',
-            'room_number'   => 'required|string|max:10',
-            'room_type'     => 'required|in:standard,deluxe,suite',
-            'price'         => 'required|integer',
+            'room_id' => 'required|exists:rooms,id',
+            'customer_name' => 'required|string',
+            'check_in' => 'required|date|after_or_equal:today',
+            'check_out' => 'required|date|after:check_in',
             'additional_services' => 'nullable|string',
-            'check_in'      => 'required|date',
-            'check_out'     => 'required|date|after:check_in',
-            'image'         => 'required|image|mimes:jpg,jpeg,png|max:5120'
+            'payment_proof' => 'required|image|max:2048'
         ]);
 
-        // upload file
-        if ($request->hasFile('image')) {
-            $validated['file_path'] =
-                $request->file('image')->store('bookings', 'public');
-        }
+        // Logic perhitungan
+        $checkIn = Carbon::parse($validated['check_in']);
+        $checkOut = Carbon::parse($validated['check_out']);
 
-        $booking = Booking::create($validated);
+        $days = $checkIn->diffInDays($checkOut);
+        if ($days < 1) $days = 1;
+        $totalPrice = $room->price * $days;
 
-        return response()->json([
-            'message' => 'Pemesanan berhasil dibuat',
-            'data' => $booking
-        ], 201);
+        $path = $request->file('payment_proof')->store('payments', 'public');
+
+        Booking::create([
+            'user_id' => Auth::id(),
+            'room_id' => $room->id,
+            'customer_name' => $validated['customer_name'],
+            'check_in' => $validated['check_in'],
+            'check_out' => $validated['check_out'],
+            'total_price' => $totalPrice,
+            'additional_services' => $validated['additional_services'],
+            'payment_proof' => $path,
+            'status' => 'pending'
+        ]);
+
+        return redirect()->route('my.bookings')->with('success', 'Booking berhasil dibuat! Menunggu konfirmasi admin.');
     }
 
-    public function show($id)
+    // 5. Show Detail
+    public function show($uuid)
     {
-        $booking = Booking::find($id);
-        if (!$booking) {
-            return response()->json(['message' => 'Data tidak ditemukan'], 404);
+        $booking = Booking::with(['room', 'user'])->where('uuid', $uuid)->firstOrFail();
+
+        if (Auth::user()->role !== 'admin' && $booking->user_id !== Auth::id()) {
+            abort(403, 'Unauthorized');
         }
 
-        return response()->json($booking);
+        return view('bookings.show', compact('booking'));
     }
 
-    public function update(Request $request, $id)
-    {
-        $booking = Booking::find($id);
-        if (!$booking) {
-            return response()->json(['message' => 'Data tidak ditemukan'], 404);
-        }
-
-        $validated = $request->validate([
-            'customer_name' => 'sometimes|string|max:150',
-            'room_number'   => 'sometimes|string|max:10',
-            'room_type'     => 'sometimes|in:standard,deluxe,suite',
-            'price'         => 'sometimes|integer',
-            'additional_services' => 'nullable|string',
-            'check_in'      => 'sometimes|date',
-            'check_out'     => 'sometimes|date|after:check_in',
-            'image'         => 'nullable|image|mimes:jpg,jpeg,png|max:5120'
-        ]);
-
-        if ($request->hasFile('image')) {
-            if ($booking->file_path) {
-                Storage::disk('public')->delete($booking->file_path);
-            }
-
-            $validated['file_path'] =
-                $request->file('image')->store('bookings', 'public');
-        }
-
-        $booking->update($validated);
-
-        return response()->json([
-            'message' => 'Data pemesanan berhasil diperbarui',
-            'data' => $booking
-        ]);
-    }
-
+    // 6. [PERBAIKAN] Destroy menerima ID (Karena di view kita kirim ID, bukan UUID)
     public function destroy($id)
     {
-        $booking = Booking::find($id);
-        if (!$booking) {
-            return response()->json(['message' => 'Data tidak ditemukan'], 404);
+        // Cari booking berdasarkan ID (primary key)
+        $booking = Booking::findOrFail($id);
+
+        // Cek otorisasi (Milik sendiri atau Admin)
+        if ($booking->user_id !== Auth::id() && Auth::user()->role !== 'admin') {
+            abort(403, 'Unauthorized');
         }
 
         $booking->delete();
-        return response()->json(['message' => 'Data berhasil dihapus']);
+
+        return back()->with('success', 'Booking dibatalkan');
     }
 }

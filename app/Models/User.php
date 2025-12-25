@@ -48,6 +48,16 @@ class User extends Authenticatable implements JWTSubject
         ];
     }
 
+    public function bookings()
+    {
+        return $this->hasMany(Booking::class);
+    }
+
+    public function isAdmin()
+    {
+        return $this->role === 'admin';
+    }
+
     public function getJWTIdentifier()
     {
         return $this->getKey();

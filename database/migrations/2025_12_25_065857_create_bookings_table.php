@@ -9,14 +9,17 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('bookings', function (Blueprint $table) {
-            $table->id(); 
+            $table->id();
+            $table->uuid('uuid')->unique();
+            $table->foreignId('user_id')->constrained()->onDelete('cascade');
+            $table->foreignId('room_id')->constrained('rooms')->onDelete('cascade');
             $table->string('customer_name', 150);
-            $table->string('room_number', 10);
-            $table->enum('room_type', ['standard', 'deluxe', 'suite']);
-            $table->integer('price');
-            $table->text('additional_services')->nullable();
             $table->date('check_in');
             $table->date('check_out');
+            $table->integer('total_price');
+            $table->text('additional_services')->nullable();
+            $table->string('payment_proof')->nullable();
+            $table->enum('status', ['pending', 'confirmed', 'completed', 'cancelled'])->default('pending');
             $table->timestamps();
             $table->softDeletes();
         });
